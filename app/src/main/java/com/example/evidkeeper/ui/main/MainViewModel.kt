@@ -34,7 +34,8 @@ class MainViewModel(private val storageManager: StorageManager) : ViewModel() {
         if (kw.isEmpty()) list
         else list.filter { item ->
             item.meta.name.contains(kw, ignoreCase = true) ||
-                    item.files.any { it.name?.contains(kw, ignoreCase = true) == true }
+                    item.files.any { it.name?.contains(kw, ignoreCase = true) == true } ||
+                    item.dirs.any { it.name?.contains(kw, ignoreCase = true) == true }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

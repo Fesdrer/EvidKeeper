@@ -8,7 +8,8 @@ import androidx.documentfile.provider.DocumentFile
 data class Item(
     val meta: ItemMeta,
     val folder: DocumentFile,
-    val files: List<DocumentFile>,  // 文件夹内除 .meta.json 外的所有文件
+    val files: List<DocumentFile>,  // 文件夹内除 meta.json 外的所有文件
+    val dirs: List<DocumentFile> = emptyList(),  // 文件夹内的顶层子文件夹
 )
 
 /**

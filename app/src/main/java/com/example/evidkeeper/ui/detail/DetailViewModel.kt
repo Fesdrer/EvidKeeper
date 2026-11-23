@@ -1,6 +1,7 @@
 package com.example.evidkeeper.ui.detail
 
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.evidkeeper.data.model.Item
@@ -10,6 +11,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * 详情页状态：事项元数据 + 应用内目录浏览栈。
+ * pathStack 为空表示位于事项根目录；子项按需读取，不做全量递归缓存。
+ */
 class DetailViewModel(
     private val storageManager: StorageManager,
     private val itemId: Int,
@@ -22,7 +27,7 @@ class DetailViewModel(
     private val _loading = MutableStateFlow(true)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
-    // 文件操作结果提示
+    // 操作结果提示
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -30,7 +35,23 @@ class DetailViewModel(
     private val _isAdding = MutableStateFlow(false)
     val isAdding: StateFlow<Boolean> = _isAdding.asStateFlow()
 
+    /** 当前浏览路径（不含事项根目录），用于面包屑与返回上级 */
+    private val _pathStack = MutableStateFlow<List<DocumentFile>>(emptyList())
+    val pathStack: StateFlow<List<DocumentFile>> = _pathStack.asStateFlow()
+
+    /** 当前目录下的子文件夹 */
+    private val _currentDirs = MutableStateFlow<List<DocumentFile>>(emptyList())
+    val currentDirs: StateFlow<List<DocumentFile>> = _currentDirs.asStateFlow()
+
+    /** 当前目录下的文件 */
+    private val _currentFiles = MutableStateFlow<List<DocumentFile>>(emptyList())
+    val currentFiles: StateFlow<List<DocumentFile>> = _currentFiles.asStateFlow()
+
     init { load() }
+
+    /** 当前所在目录：路径栈顶；空栈即事项根目录 */
+    private fun currentDir(): DocumentFile? =
+        _pathStack.value.lastOrNull() ?: _item.value?.folder
 
     /**
      * 刷新当前事项。
@@ -38,15 +59,65 @@ class DetailViewModel(
      */
     fun load(forceRescan: Boolean = false) {
         viewModelScope.launch {
-            // SAF 权限被撤销 / provider 异常会抛，不能让它把 loading 永久卡在 true
             try {
-                _item.value = storageManager.listItems(forceRescan).find { it.meta.id == itemId }
+                val found = storageManager.listItems(forceRescan).find { it.meta.id == itemId }
+                _item.value = found
+                if (found == null) {
+                    _pathStack.value = emptyList()
+                    _currentDirs.value = emptyList()
+                    _currentFiles.value = emptyList()
+                } else {
+                    refreshChildrenInternal()
+                }
             } catch (e: Exception) {
+                // SAF 权限被撤销 / provider 异常会抛，不能让它把 loading 永久卡在 true
                 _toastMessage.value = "读取失败：${e.message ?: "存储目录不可用"}"
             } finally {
                 _loading.value = false
             }
         }
+    }
+
+    /** 重新读取当前目录内容（不重扫整棵存储树） */
+    fun refreshChildren() {
+        if (_item.value == null) return
+        viewModelScope.launch { refreshChildrenInternal() }
+    }
+
+    private suspend fun refreshChildrenInternal() {
+        val dir = currentDir()
+        if (dir == null) {
+            _currentDirs.value = emptyList()
+            _currentFiles.value = emptyList()
+            return
+        }
+        try {
+            val children = storageManager.listChildren(dir)
+            _currentDirs.value = children.filter { it.isDirectory }
+            _currentFiles.value = children.filter { !it.isDirectory }
+        } catch (e: Exception) {
+            _toastMessage.value = "读取文件夹失败：${e.message ?: "未知错误"}"
+            _currentDirs.value = emptyList()
+            _currentFiles.value = emptyList()
+        }
+    }
+
+    /** 进入子文件夹 */
+    fun enterFolder(dir: DocumentFile) {
+        _pathStack.value = _pathStack.value + dir
+        refreshChildren()
+    }
+
+    /**
+     * 返回上一级目录。
+     * @return false 表示已在事项根目录，调用方应退出详情页
+     */
+    fun goUp(): Boolean {
+        val stack = _pathStack.value
+        if (stack.isEmpty()) return false
+        _pathStack.value = stack.dropLast(1)
+        refreshChildren()
+        return true
     }
 
     fun clearToast() { _toastMessage.value = null }
@@ -60,7 +131,7 @@ class DetailViewModel(
         }
     }
 
-    // ── 改名 ──
+    // ── 改名（事项） ──
     fun renameItem(newName: String, onResult: (Boolean) -> Unit) {
         val it = _item.value ?: return onResult(false)
         viewModelScope.launch {
@@ -79,10 +150,10 @@ class DetailViewModel(
         }
     }
 
-    // ── 添加文件（支持多选批量） ──
+    // ── 添加文件（添加到当前所在目录，支持多选批量） ──
     fun addFiles(uris: List<Uri>) {
-        val it = _item.value
-        if (it == null) {
+        val parent = currentDir()
+        if (parent == null) {
             _toastMessage.value = "事项不存在"
             return
         }
@@ -95,7 +166,7 @@ class DetailViewModel(
             var needCleanup = false
             // 逐文件复制。StorageManager 内部已切 Dispatchers.IO，不会再阻塞主线程。
             uris.forEach { uri ->
-                val r = storageManager.addFile(it, uri)
+                val r = storageManager.addFileToFolder(parent, uri)
                 if (r.success) {
                     success++
                     if (r.needPromptDeleteSource) needCleanup = true
@@ -114,25 +185,88 @@ class DetailViewModel(
         }
     }
 
-    // ── 删除文件 ──
-    fun deleteFile(fileName: String, onResult: (Boolean) -> Unit = {}) {
-        val it = _item.value ?: return
-        val file = it.files.find { f -> f.name == fileName } ?: return
+    // ── 删除文件（移入回收站） ──
+    fun deleteFile(file: DocumentFile, onResult: (Boolean) -> Unit = {}) {
+        val parent = currentDir() ?: return onResult(false)
         viewModelScope.launch {
-            val ok = storageManager.deleteFile(it, file)
+            val ok = storageManager.deleteFile(parent, file)
             if (ok) load()
             onResult(ok)
         }
     }
 
     // ── 文件改名 ──
-    fun renameFile(oldName: String, newMainName: String, onResult: (Boolean) -> Unit) {
-        val it = _item.value ?: return onResult(false)
-        val file = it.files.find { f -> f.name == oldName } ?: return onResult(false)
+    fun renameFile(file: DocumentFile, newMainName: String, onResult: (Boolean) -> Unit) {
+        val parent = currentDir() ?: return onResult(false)
         viewModelScope.launch {
-            val ok = storageManager.renameFile(it, file, newMainName)
-            if (ok) load()
+            val ok = storageManager.renameFile(parent, file, newMainName)
+            if (ok) refreshChildren()
             onResult(ok)
+        }
+    }
+
+    // ── 移动文件到事项内的其他目录 ──
+    fun moveFile(file: DocumentFile, targetDir: DocumentFile, onResult: (Boolean) -> Unit = {}) {
+        val parent = currentDir() ?: return onResult(false)
+        viewModelScope.launch {
+            val ok = storageManager.moveFile(file, parent, targetDir)
+            if (ok) {
+                refreshChildren()
+            } else {
+                _toastMessage.value = "移动失败：文件已在目标文件夹中或操作被拒绝"
+            }
+            onResult(ok)
+        }
+    }
+
+    // ── 新建文件夹 ──
+    fun createFolder(name: String, onResult: (Boolean) -> Unit) {
+        val parent = currentDir() ?: return onResult(false)
+        viewModelScope.launch {
+            val created = storageManager.createFolder(parent, name)
+            if (created != null) {
+                refreshChildren()
+                _toastMessage.value = "已新建文件夹「${created.name}」"
+            } else {
+                _toastMessage.value = "新建文件夹失败：名称不可用或存储不可写"
+            }
+            onResult(created != null)
+        }
+    }
+
+    // ── 文件夹改名 ──
+    fun renameFolder(folder: DocumentFile, newName: String, onResult: (Boolean) -> Unit) {
+        val parent = currentDir() ?: return onResult(false)
+        viewModelScope.launch {
+            val ok = storageManager.renameFolder(parent, folder, newName)
+            if (ok) refreshChildren() else _toastMessage.value = "文件夹改名失败"
+            onResult(ok)
+        }
+    }
+
+    // ── 删除文件夹（整个目录移入回收站） ──
+    fun deleteFolder(folder: DocumentFile) {
+        val parent = currentDir() ?: return
+        viewModelScope.launch {
+            val ok = storageManager.deleteFolder(parent, folder)
+            if (ok) {
+                _toastMessage.value = "文件夹已移入回收站"
+                load()
+            } else {
+                _toastMessage.value = "删除失败：文件夹无法移动或复制"
+            }
+        }
+    }
+
+    /** 供"移动到"对话框读取某个目录下的子文件夹 */
+    fun listFolders(dir: DocumentFile, onResult: (List<DocumentFile>) -> Unit) {
+        viewModelScope.launch {
+            val list = try {
+                storageManager.listChildren(dir).filter { it.isDirectory }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            onResult(list)
         }
     }
 }

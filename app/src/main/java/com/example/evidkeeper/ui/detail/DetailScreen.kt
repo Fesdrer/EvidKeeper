@@ -2,14 +2,18 @@ package com.example.evidkeeper.ui.detail
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,7 +32,6 @@ import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.evidkeeper.data.model.Item
 import com.example.evidkeeper.ui.components.YearMonthPickerDialog
 import com.example.evidkeeper.util.FileType
 import com.example.evidkeeper.util.classifyFile
@@ -49,6 +52,14 @@ fun DetailScreen(
     val context = LocalContext.current
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isAdding by viewModel.isAdding.collectAsState()
+    val pathStack by viewModel.pathStack.collectAsState()
+    val dirs by viewModel.currentDirs.collectAsState()
+    val files by viewModel.currentFiles.collectAsState()
+
+    // 系统返回：子目录内优先返回上级，根目录交给导航退出
+    BackHandler(enabled = pathStack.isNotEmpty()) {
+        viewModel.goUp()
+    }
 
     // Toast 提示
     LaunchedEffect(toastMsg) {
@@ -59,20 +70,24 @@ fun DetailScreen(
     }
 
     // ── 对话框状态 ──
-    var showRenameDialog by remember { mutableStateOf(false) }
+    var showRenameItemDialog by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var showRenameFileDialog by remember { mutableStateOf<String?>(null) } // 旧文件名
-    var showDeleteFileDialog by remember { mutableStateOf<String?>(null) }
+    var renameFileTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var deleteFileTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var renameFolderTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var moveFileTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
     var renameError by remember { mutableStateOf<String?>(null) }
-    // 改名进行中，防止重复点击
+    // 操作进行中，防止重复点击
     var busy by remember { mutableStateOf(false) }
 
-    // 长按文件菜单
-    var fileMenuExpanded by remember { mutableStateOf(false) }
-    var fileMenuTarget by remember { mutableStateOf<String?>(null) }
+    // 长按菜单（同一时刻只打开一个）
+    var folderMenuTarget by remember { mutableStateOf<DocumentFile?>(null) }
+    var fileMenuTarget by remember { mutableStateOf<DocumentFile?>(null) }
 
-    // 选择文件（支持多选）
+    // 选择文件（支持多选，添加到当前所在目录）
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -82,58 +97,77 @@ fun DetailScreen(
     Scaffold(
         topBar = {
             item?.let { itm ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 返回箭头
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                Column(modifier = Modifier.statusBarsPadding()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // 返回：有上级先回上级，否则退出详情页
+                        IconButton(onClick = { if (!viewModel.goUp()) onBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+
+                        // 事项名称（点击改名）
+                        TextButton(onClick = {
+                            renameText = itm.meta.name
+                            renameError = null
+                            showRenameItemDialog = true
+                        }) {
+                            Text(
+                                itm.meta.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        // 星标（点击切换）
+                        IconButton(onClick = { viewModel.toggleImportant() }) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = if (itm.meta.important) "取消重要" else "设为重要",
+                                tint = if (itm.meta.important) StarYellow else StarGrey,
+                            )
+                        }
+
+                        // 时间（点击改年月）
+                        TextButton(onClick = { showTimePicker = true }) {
+                            Text(
+                                "${itm.meta.year}-${"%02d".format(itm.meta.month)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
 
-                    // 事项名称（点击改名）
-                    TextButton(onClick = {
-                        renameText = itm.meta.name
-                        renameError = null
-                        showRenameDialog = true
-                    }) {
+                    // 面包屑：仅在子目录内显示
+                    if (pathStack.isNotEmpty()) {
                         Text(
-                            itm.meta.name,
+                            text = (listOf(itm.meta.name) + pathStack.mapNotNull { it.name })
+                                .joinToString(" › "),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 4.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    // 星标（点击切换）
-                    IconButton(onClick = { viewModel.toggleImportant() }) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = if (itm.meta.important) "取消重要" else "设为重要",
-                            tint = if (itm.meta.important) StarYellow else StarGrey,
-                        )
-                    }
-
-                    // 时间（点击改年月）
-                    TextButton(onClick = { showTimePicker = true }) {
-                        Text(
-                            "${itm.meta.year}-${"%02d".format(itm.meta.month)}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
         },
         bottomBar = {
-            // 底部居中 +
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledTonalButton(
                     onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -148,6 +182,18 @@ fun DetailScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("添加文件")
                     }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        renameText = ""
+                        renameError = null
+                        showCreateFolderDialog = true
+                    },
+                ) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("新建文件夹")
                 }
             }
         },
@@ -170,12 +216,15 @@ fun DetailScreen(
                     Text("事项不存在", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            itm.files.isEmpty() -> {
+            dirs.isEmpty() && files.isEmpty() -> {
                 Box(
                     modifier = Modifier.fillMaxSize().padding(padding),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("暂无文件，点击下方 + 添加", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (pathStack.isEmpty()) "暂无文件，点击下方 + 添加" else "此文件夹为空",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             else -> {
@@ -186,44 +235,81 @@ fun DetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(itm.files, key = { it.name ?: it.uri.hashCode() }) { file ->
-                        FileGridItem(
-                            file = file,
-                            onClick = { openFile(context, file) },
+                    // 先文件夹
+                    gridItems(dirs, key = { "d-${it.uri}" }) { dir ->
+                        FolderGridItem(
+                            folder = dir,
+                            onClick = { viewModel.enterFolder(dir) },
                             onLongClick = {
-                                fileMenuTarget = file.name
-                                fileMenuExpanded = true
+                                folderMenuTarget = dir
+                                fileMenuTarget = null
                             },
                         )
 
-                        // 长按菜单：只在命中的那一项才创建，不再每格常驻一个 Popup
-                        if (fileMenuExpanded && fileMenuTarget == file.name) {
+                        if (folderMenuTarget?.uri == dir.uri) {
                             DropdownMenu(
                                 expanded = true,
-                                onDismissRequest = {
-                                    fileMenuExpanded = false
-                                    fileMenuTarget = null
-                                },
+                                onDismissRequest = { folderMenuTarget = null },
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("改名") },
                                     onClick = {
-                                        fileMenuExpanded = false
-                                        fileMenuTarget = null
-                                        // 只显示主名，不显示扩展名
-                                        val fullName = file.name ?: ""
-                                        val dot = fullName.lastIndexOf('.')
-                                        renameText = if (dot > 0) fullName.substring(0, dot) else fullName
+                                        folderMenuTarget = null
+                                        renameText = dir.name ?: ""
                                         renameError = null
-                                        showRenameFileDialog = fullName
+                                        renameFolderTarget = dir
                                     },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("删除", color = MaterialTheme.colorScheme.error) },
                                     onClick = {
-                                        fileMenuExpanded = false
+                                        folderMenuTarget = null
+                                        deleteFolderTarget = dir
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // 再文件
+                    gridItems(files, key = { "f-${it.uri}" }) { file ->
+                        FileGridItem(
+                            file = file,
+                            onClick = { openFile(context, file) },
+                            onLongClick = {
+                                fileMenuTarget = file
+                                folderMenuTarget = null
+                            },
+                        )
+
+                        if (fileMenuTarget?.uri == file.uri) {
+                            DropdownMenu(
+                                expanded = true,
+                                onDismissRequest = { fileMenuTarget = null },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("改名") },
+                                    onClick = {
                                         fileMenuTarget = null
-                                        showDeleteFileDialog = file.name
+                                        val fullName = file.name ?: ""
+                                        val dot = fullName.lastIndexOf('.')
+                                        renameText = if (dot > 0) fullName.substring(0, dot) else fullName
+                                        renameError = null
+                                        renameFileTarget = file
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("移动到…") },
+                                    onClick = {
+                                        fileMenuTarget = null
+                                        moveFileTarget = file
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        fileMenuTarget = null
+                                        deleteFileTarget = file
                                     },
                                 )
                             }
@@ -235,9 +321,9 @@ fun DetailScreen(
     }
 
     // ── 改名（事项）对话框 ──
-    if (showRenameDialog) {
+    if (showRenameItemDialog) {
         AlertDialog(
-            onDismissRequest = { showRenameDialog = false; renameError = null },
+            onDismissRequest = { showRenameItemDialog = false; renameError = null },
             title = { Text("修改事项名称") },
             text = {
                 OutlinedTextField(
@@ -259,13 +345,13 @@ fun DetailScreen(
                         busy = true
                         viewModel.renameItem(t) { ok ->
                             busy = false
-                            if (ok) { showRenameDialog = false; renameError = null }
+                            if (ok) { showRenameItemDialog = false; renameError = null }
                             else { renameError = "文件夹名冲突，请换一个名称" }
                         }
                     },
                 ) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showRenameDialog = false; renameError = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { showRenameItemDialog = false; renameError = null }) { Text("取消") } },
         )
     }
 
@@ -280,14 +366,15 @@ fun DetailScreen(
     }
 
     // ── 文件改名对话框 ──
-    showRenameFileDialog?.let { oldName ->
+    renameFileTarget?.let { file ->
+        val fullName = file.name ?: ""
         AlertDialog(
-            onDismissRequest = { showRenameFileDialog = null; renameError = null },
+            onDismissRequest = { renameFileTarget = null; renameError = null },
             title = { Text("修改文件名") },
             text = {
                 Column {
                     Text(
-                        "扩展名将自动保留：${oldName.substringAfterLast('.', "")}",
+                        "扩展名将自动保留：${fullName.substringAfterLast('.', "")}",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -310,31 +397,183 @@ fun DetailScreen(
                         if (t.isEmpty()) { renameError = "文件名不能为空"; return@TextButton }
                         if (t.any { it in illegalChars }) { renameError = "名称不能包含这些字符：\\ / : * ? \" < > |"; return@TextButton }
                         busy = true
-                        viewModel.renameFile(oldName, t) { ok ->
+                        viewModel.renameFile(file, t) { ok ->
                             busy = false
-                            if (ok) { showRenameFileDialog = null; renameError = null }
+                            if (ok) { renameFileTarget = null; renameError = null }
                             else { renameError = "改名失败，请检查文件名是否冲突" }
                         }
                     },
                 ) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { showRenameFileDialog = null; renameError = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { renameFileTarget = null; renameError = null }) { Text("取消") } },
         )
     }
 
     // ── 文件删除对话框 ──
-    showDeleteFileDialog?.let { fileName ->
+    deleteFileTarget?.let { file ->
         AlertDialog(
-            onDismissRequest = { showDeleteFileDialog = null },
+            onDismissRequest = { deleteFileTarget = null },
             title = { Text("删除文件") },
-            text = { Text("确定删除文件「$fileName」？文件将移入回收站") },
+            text = { Text("确定删除文件「${file.name ?: ""}」？文件将移入回收站") },
             confirmButton = {
                 TextButton(onClick = {
-                    showDeleteFileDialog = null
-                    viewModel.deleteFile(fileName)
+                    deleteFileTarget = null
+                    viewModel.deleteFile(file)
                 }) { Text("确定删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { showDeleteFileDialog = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { deleteFileTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // ── 新建文件夹对话框 ──
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false; renameError = null },
+            title = { Text("新建文件夹") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("文件夹名称") },
+                    singleLine = true,
+                    isError = renameError != null,
+                    supportingText = renameError?.let { err -> { Text(err) } },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        val t = renameText.trim()
+                        if (t.isEmpty()) { renameError = "名称不能为空"; return@TextButton }
+                        if (t.any { it in illegalChars }) { renameError = "名称不能包含这些字符：\\ / : * ? \" < > |"; return@TextButton }
+                        if (t.equals("meta.json", ignoreCase = true)) { renameError = "名称不能使用 meta.json"; return@TextButton }
+                        busy = true
+                        viewModel.createFolder(t) { ok ->
+                            busy = false
+                            if (ok) { showCreateFolderDialog = false; renameError = null }
+                            else { renameError = "创建失败，请检查名称或存储空间" }
+                        }
+                    },
+                ) { Text("创建") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateFolderDialog = false; renameError = null }) { Text("取消") } },
+        )
+    }
+
+    // ── 文件夹改名对话框 ──
+    renameFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { renameFolderTarget = null; renameError = null },
+            title = { Text("修改文件夹名称") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("文件夹名称") },
+                    singleLine = true,
+                    isError = renameError != null,
+                    supportingText = renameError?.let { err -> { Text(err) } },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        val t = renameText.trim()
+                        if (t.isEmpty()) { renameError = "名称不能为空"; return@TextButton }
+                        if (t.any { it in illegalChars }) { renameError = "名称不能包含这些字符：\\ / : * ? \" < > |"; return@TextButton }
+                        if (t.equals("meta.json", ignoreCase = true)) { renameError = "名称不能使用 meta.json"; return@TextButton }
+                        busy = true
+                        viewModel.renameFolder(folder, t) { ok ->
+                            busy = false
+                            if (ok) { renameFolderTarget = null; renameError = null }
+                            else { renameError = "改名失败，请检查名称是否可用" }
+                        }
+                    },
+                ) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameFolderTarget = null; renameError = null }) { Text("取消") } },
+        )
+    }
+
+    // ── 删除文件夹确认 ──
+    deleteFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            title = { Text("删除文件夹") },
+            text = { Text("确定删除文件夹「${folder.name ?: ""}」？文件夹内所有内容将移入回收站") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteFolderTarget = null
+                    viewModel.deleteFolder(folder)
+                }) { Text("确定删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteFolderTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // ── 移动文件对话框 ──
+    moveFileTarget?.let { file ->
+        item?.let { itm ->
+            MoveFileDialog(
+                viewModel = viewModel,
+                file = file,
+                root = itm.folder,
+                rootName = itm.meta.name,
+                onDismiss = { moveFileTarget = null },
+            )
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+// 文件夹网格项
+// ═══════════════════════════════════════════════════════════
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderGridItem(
+    folder: DocumentFile,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        Icons.Default.Folder,
+                        contentDescription = "文件夹",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = folder.name ?: "未命名文件夹",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 12.sp,
         )
     }
 }
@@ -458,6 +697,124 @@ private fun FileGridItem(
 
 /** 缩略图解码尺寸（px）：72dp 在 xxxhdpi(4x) 下约 288px，留一点余量 */
 private const val TRUMBNAIL_PX = 320
+
+// ═══════════════════════════════════════════════════════════
+// 移动文件：目录选择对话框
+// ═══════════════════════════════════════════════════════════
+
+@Composable
+private fun MoveFileDialog(
+    viewModel: DetailViewModel,
+    file: DocumentFile,
+    root: DocumentFile,
+    rootName: String,
+    onDismiss: () -> Unit,
+) {
+    // 选择器自己的浏览栈，从事项根目录开始
+    var stack by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var subDirs by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var loadingDirs by remember { mutableStateOf(true) }
+    var moving by remember { mutableStateOf(false) }
+
+    val currentDir = stack.lastOrNull() ?: root
+    val breadcrumb = (listOf(rootName) + stack.mapNotNull { it.name }).joinToString(" › ")
+
+    LaunchedEffect(currentDir) {
+        loadingDirs = true
+        viewModel.listFolders(currentDir) { list ->
+            subDirs = list
+            loadingDirs = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移动文件") },
+        text = {
+            Column {
+                Text(
+                    file.name ?: "",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    breadcrumb,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                when {
+                    loadingDirs -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(80.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    subDirs.isEmpty() -> {
+                        Text(
+                            "此处没有子文件夹",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                            items(subDirs, key = { it.uri.toString() }) { dir ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { stack = stack + dir }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        dir.name ?: "",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !moving,
+                onClick = {
+                    moving = true
+                    viewModel.moveFile(file, currentDir) { ok ->
+                        moving = false
+                        if (ok) onDismiss()
+                    }
+                },
+            ) { Text("移到这里") }
+        },
+        dismissButton = {
+            Row {
+                if (stack.isNotEmpty()) {
+                    TextButton(onClick = { stack = stack.dropLast(1) }) { Text("上级") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
+}
 
 // ═══════════════════════════════════════════════════════════
 // 系统查看器打开文件

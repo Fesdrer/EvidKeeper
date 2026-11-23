@@ -222,6 +222,96 @@ class StorageManager(
     }
 
     /**
+     * 递归复制目录到 targetParent 下，新建目录名 dstName。
+     * 任一层失败会清理已复制的内容并返回 null，避免回收站里留下残缺副本。
+     */
+    private fun copyDirectoryRecursive(
+        src: DocumentFile,
+        targetParent: DocumentFile,
+        dstName: String,
+    ): DocumentFile? {
+        val dst = targetParent.createDirectory(dstName) ?: return null
+
+        val children = try {
+            src.listFiles()
+        } catch (e: Exception) {
+            Log.w(TAG, "读取目录失败: ${src.name}", e)
+            deleteDirectoryRecursive(dst)
+            return null
+        }
+
+        for (child in children) {
+            val childName = child.name ?: continue
+            val copied = try {
+                if (child.isDirectory) {
+                    copyDirectoryRecursive(child, dst, childName)
+                } else {
+                    copyFile(child.uri, dst, childName, child.type)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "复制目录项失败: ${src.name}/$childName", e)
+                null
+            }
+            if (copied == null) {
+                Log.w(TAG, "复制目录失败: ${src.name}/$childName")
+                deleteDirectoryRecursive(dst)
+                return null
+            }
+        }
+        return dst
+    }
+
+    /** 递归删除目录（SAF 对非空目录的删除不保证递归） */
+    private fun deleteDirectoryRecursive(dir: DocumentFile): Boolean {
+        val children = try {
+            dir.listFiles()
+        } catch (e: Exception) {
+            Log.w(TAG, "读取待删目录失败: ${dir.name}", e)
+            return false
+        }
+
+        var allDeleted = true
+        for (child in children) {
+            val ok = try {
+                if (child.isDirectory) deleteDirectoryRecursive(child) else child.delete()
+            } catch (e: Exception) {
+                Log.w(TAG, "删除目录项失败: ${dir.name}/${child.name}", e)
+                false
+            }
+            if (!ok) allDeleted = false
+        }
+
+        val selfDeleted = try {
+            dir.delete()
+        } catch (e: Exception) {
+            Log.w(TAG, "删除目录失败: ${dir.name}", e)
+            false
+        }
+        if (!selfDeleted) Log.w(TAG, "删除目录失败: ${dir.name}")
+        return selfDeleted && allDeleted
+    }
+
+    /** 文件夹重名：直接在名称后追加 (1)、(2)…（不按扩展名拆分） */
+    private fun resolveFolderNameCollision(
+        parent: DocumentFile,
+        desiredName: String,
+    ): String {
+        val existingNames = parent.listFiles().mapNotNull { it.name }.toSet()
+        if (desiredName !in existingNames) return desiredName
+
+        var counter = 1
+        while (true) {
+            val candidate = "$desiredName($counter)"
+            if (candidate !in existingNames) return candidate
+            counter++
+        }
+    }
+
+    /** 目录名不允许占用 meta.json，否则会被事项扫描误判 */
+    private fun isReservedName(name: String): Boolean =
+        name.equals(META_FILE_NAME, ignoreCase = true)
+
+    /**
      * 删除源文件（SAF / content URI）
      */
     private fun deleteSourceUri(uri: Uri): Boolean {
@@ -257,14 +347,26 @@ class StorageManager(
             // 跳过 remove 目录（不区分大小写）
             if (dirName.equals(REMOVE_DIR, ignoreCase = true)) continue
 
-            // 一次 listFiles 同时拿到 meta 和文件列表（原来要 4 次跨进程查询）
+            // 一次 listFiles 同时拿到 meta、文件列表和子文件夹（原来要 4 次跨进程查询）
             val children = subDir.listFiles()
-            val metaFile = children.firstOrNull { it.name == META_FILE_NAME } ?: continue
-            if (!metaFile.isFile) continue
+            // 必须限定 isFile：外部可能恰好建了一个名为 meta.json 的子文件夹
+            val metaFile = children.firstOrNull { it.name == META_FILE_NAME && it.isFile } ?: continue
 
-            val files = children.filter { it.name != null && it.name != META_FILE_NAME && it.isFile }
+            val files = children
+                .filter { it.name != null && it.name != META_FILE_NAME && it.isFile }
+                .sortedBy { (it.name ?: "").lowercase() }
+            val dirs = children
+                .filter { it.name != null && it.isDirectory }
+                .sortedBy { (it.name ?: "").lowercase() }
 
-            items.add(Item(meta = readMeta(metaFile, subDir), folder = subDir, files = files))
+            items.add(
+                Item(
+                    meta = readMeta(metaFile, subDir),
+                    folder = subDir,
+                    files = files,
+                    dirs = dirs,
+                )
+            )
         }
 
         return items.sortedWith(
@@ -358,7 +460,14 @@ class StorageManager(
      * 将手机上的文件复制进事项文件夹，成功后删除源文件。
      * 目标重名 → 自动加 (1) 后缀。
      */
-    suspend fun addFile(item: Item, sourceUri: Uri): AddFileResult = io {
+    suspend fun addFile(item: Item, sourceUri: Uri): AddFileResult =
+        addFileToFolder(item.folder, sourceUri)
+
+    /**
+     * 将手机上的文件复制进指定目录（事项根目录或任意子文件夹），成功后删除源文件。
+     * 目标重名 → 自动加 (1) 后缀。
+     */
+    suspend fun addFileToFolder(parent: DocumentFile, sourceUri: Uri): AddFileResult = io {
         val resolver = context.contentResolver
 
         // 获取源文件信息
@@ -378,10 +487,10 @@ class StorageManager(
         }
 
         // 重名处理
-        val finalName = resolveNameCollision(item.folder, displayName)
+        val finalName = resolveNameCollision(parent, displayName)
 
         // 复制文件
-        val newFile = copyFile(sourceUri, item.folder, finalName, mimeType)
+        val newFile = copyFile(sourceUri, parent, finalName, mimeType)
             ?: return@io AddFileResult(
                 success = false,
                 errorMessage = "文件复制失败",
@@ -399,15 +508,15 @@ class StorageManager(
     }
 
     /**
-     * 把文件移入 remove/ 目录。
+     * 把文件移入 remove/ 目录。parent 为文件当前所在目录。
      * 优先用 DocumentsContract.moveDocument（原子操作），失败退回复制+删除。
      */
-    suspend fun deleteFile(item: Item, file: DocumentFile): Boolean = io {
+    suspend fun deleteFile(parent: DocumentFile, file: DocumentFile): Boolean = io {
         val removeDir = getRemoveDir() ?: return@io false
         val finalName = resolveRemoveCollision(removeDir, file.name ?: "file")
 
         // 先尝试原子移动（同 SAF 树内可用）
-        if (tryMoveDocument(file.uri, item.folder.uri, removeDir.uri)) {
+        if (tryMoveDocument(file.uri, parent.uri, removeDir.uri)) {
             // 移动后可能需要重命名
             val moved = removeDir.findFile(file.name ?: "file")
             if (moved != null && moved.name != finalName) {
@@ -432,33 +541,97 @@ class StorageManager(
 
     /**
      * 将事项文件夹整体移入 remove/。
-     * 优先用 DocumentsContract.moveDocument（原子操作），失败退回复制+删除。
+     * 根目录 URI 是 tree URI，无法用 moveDocument，统一走「递归复制 + 递归删除」。
+     * 只有全部复制成功才删除原文件夹，避免子目录内容丢失。
      */
     suspend fun deleteItem(item: Item): Boolean = io {
         val removeDir = getRemoveDir() ?: return@io false
         val resolvedName = resolveRemoveCollision(removeDir, item.folder.name ?: "item")
 
-        // 根目录 URI 是 tree URI 格式，不能直接传给 moveDocument，所以这里一律走复制+删除
         Log.d(TAG, "删除事项: ${item.folder.name} → remove/$resolvedName")
         val newFolder = removeDir.createDirectory(resolvedName) ?: return@io false
 
-        // 复制所有文件（包括 meta.json）
+        // 复制所有内容（包括 meta.json 与嵌套子目录）
         var allCopied = true
-        for (file in item.folder.listFiles()) {
-            if (file.isDirectory) continue  // 不处理嵌套目录
-            val copied = copyFile(file.uri, newFolder, file.name ?: "file", file.type)
+        for (child in item.folder.listFiles()) {
+            val name = child.name ?: continue
+            val copied = if (child.isDirectory) {
+                copyDirectoryRecursive(child, newFolder, name)
+            } else {
+                copyFile(child.uri, newFolder, name, child.type)
+            }
             if (copied == null) allCopied = false
         }
 
         if (!allCopied) {
-            Log.w(TAG, "部分文件复制失败，保留原文件夹")
+            Log.w(TAG, "部分内容复制失败，保留原文件夹")
+            deleteDirectoryRecursive(newFolder)
             return@io false
         }
 
-        // 删除原文件夹
-        item.folder.delete()
+        // 递归删除原文件夹
+        val deleted = deleteDirectoryRecursive(item.folder)
         invalidate()
-        true
+        if (!deleted) Log.w(TAG, "原文件夹删除不完整: ${item.folder.name}")
+        deleted
+    }
+
+    /**
+     * 将子文件夹移入 remove/ 回收站。parent 为该子文件夹当前所在目录。
+     * 优先原子移动；失败则递归复制后再递归删除原目录。
+     */
+    suspend fun deleteFolder(parent: DocumentFile, folder: DocumentFile): Boolean = io {
+        val removeDir = getRemoveDir() ?: return@io false
+        val name = folder.name ?: "folder"
+        val finalName = resolveRemoveCollision(removeDir, name)
+
+        if (tryMoveDocument(folder.uri, parent.uri, removeDir.uri)) {
+            val moved = removeDir.findFile(name)
+            if (moved != null && moved.name != finalName) {
+                moved.renameTo(finalName)
+            }
+            invalidate()
+            return@io true
+        }
+
+        Log.w(TAG, "moveDocument 失败，回退到递归复制+删除: $name")
+        if (copyDirectoryRecursive(folder, removeDir, finalName) == null) return@io false
+
+        val deleted = deleteDirectoryRecursive(folder)
+        invalidate()
+        deleted
+    }
+
+    /**
+     * 把文件移动到事项内的另一个目录（如移入子文件夹）。
+     * 目标重名 → 自动加 (1) 后缀。
+     */
+    suspend fun moveFile(
+        file: DocumentFile,
+        sourceParent: DocumentFile,
+        targetDir: DocumentFile,
+    ): Boolean = io {
+        if (sourceParent.uri == targetDir.uri) return@io false
+        val name = file.name ?: "file"
+        val finalName = resolveNameCollision(targetDir, name)
+
+        if (tryMoveDocument(file.uri, sourceParent.uri, targetDir.uri)) {
+            if (finalName != name) {
+                targetDir.findFile(name)?.renameTo(finalName)
+            }
+            invalidate()
+            return@io true
+        }
+
+        Log.w(TAG, "moveDocument 失败，回退到复制+删除: $name")
+        val mimeType = file.type ?: context.contentResolver.getType(file.uri)
+        if (copyFile(file.uri, targetDir, finalName, mimeType) == null) return@io false
+
+        val deleted = file.delete().also { ok ->
+            if (!ok) Log.w(TAG, "移动后删除源文件失败: $name")
+        }
+        invalidate()
+        deleted
     }
 
     /**
@@ -501,10 +674,14 @@ class StorageManager(
     }
 
     /**
-     * 修改文件名，保留扩展名。
+     * 修改文件名，保留扩展名。parent 为文件当前所在目录。
      * 目标重名 → 自动加 (1) 后缀。
      */
-    suspend fun renameFile(item: Item, file: DocumentFile, newName: String): Boolean = io {
+    suspend fun renameFile(
+        parent: DocumentFile,
+        file: DocumentFile,
+        newName: String,
+    ): Boolean = io {
         val safeName = sanitizeName(newName)
         val oldName = file.name ?: return@io false
         val ext = oldName.substringAfterLast('.', "")
@@ -525,11 +702,61 @@ class StorageManager(
         }
 
         // 目标重名处理
-        val resolvedName = resolveNameCollision(item.folder, finalName)
+        val resolvedName = resolveNameCollision(parent, finalName)
 
         if (resolvedName == oldName) return@io true
 
         file.renameTo(resolvedName).also { invalidate() }
+    }
+
+    /**
+     * 列出目录下的全部子项：目录在前，同组按名称排序。
+     * 供详情页逐级浏览子文件夹使用。
+     */
+    suspend fun listChildren(dir: DocumentFile): List<DocumentFile> = io {
+        try {
+            dir.listFiles()
+                .filter { it.name != null }
+                .sortedWith(
+                    compareByDescending<DocumentFile> { it.isDirectory }
+                        .thenBy { (it.name ?: "").lowercase() }
+                )
+        } catch (e: Exception) {
+            Log.w(TAG, "列目录失败: ${dir.name}", e)
+            emptyList()
+        }
+    }
+
+    /**
+     * 在指定目录下新建文件夹。重名自动加 (1) 后缀。
+     * @return 新建的文件夹，失败返回 null
+     */
+    suspend fun createFolder(parent: DocumentFile, name: String): DocumentFile? = io {
+        val safeName = sanitizeName(name)
+        if (safeName.isEmpty() || isReservedName(safeName)) return@io null
+
+        val finalName = resolveFolderNameCollision(parent, safeName)
+        parent.createDirectory(finalName).also { invalidate() }
+    }
+
+    /**
+     * 修改文件夹名称（不追加扩展名），重名自动加 (1) 后缀。
+     */
+    suspend fun renameFolder(
+        parent: DocumentFile,
+        folder: DocumentFile,
+        newName: String,
+    ): Boolean = io {
+        val safeName = sanitizeName(newName)
+        if (safeName.isEmpty() || isReservedName(safeName)) return@io false
+
+        val oldName = folder.name ?: return@io false
+        if (safeName == oldName) return@io true
+
+        val finalName = resolveFolderNameCollision(parent, safeName)
+        folder.renameTo(finalName).also { ok ->
+            if (ok) invalidate() else Log.w(TAG, "文件夹改名失败: $oldName → $finalName")
+        }
     }
 
     companion object {

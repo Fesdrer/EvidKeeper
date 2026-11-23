@@ -317,9 +317,13 @@ private fun ItemRow(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // 文件数量
+        // 文件数量（有子文件夹时一并显示）
         Text(
-            text = "${item.files.size}个文件",
+            text = if (item.dirs.isEmpty()) {
+                "${item.files.size}个文件"
+            } else {
+                "${item.files.size}个文件 · ${item.dirs.size}个文件夹"
+            },
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
