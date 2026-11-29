@@ -109,6 +109,7 @@
 
 | 版本 | 主要变化 |
 |---|---|
+| v1.3.1 | 修复事项详情页把内部 `meta.json` 当作文件显示的问题 |
 | v1.3 | 支持事项内子文件夹：逐级浏览、面包屑、新建/改名/删除文件夹、移动文件到文件夹；修复删除含子目录的事项时回收站备份不完整的问题 |
 | v1.2 | 修复扫描异常时 loading 永久卡住的问题；优化各窗口打开/关闭的卡顿 |
 | v1.1 | 更早版本见 `git log` |
@@ -117,8 +118,8 @@
 
 ```bash
 # 克隆项目后用 Android Studio 打开，或命令行：
-./gradlew assembleDebug      # 调试包 → EvidKeeper-v1.3-debug.apk
-./gradlew assembleRelease    # Release 包 → EvidKeeper-v1.3.apk
+./gradlew assembleDebug      # 调试包 → EvidKeeper-v1.3.1-debug.apk
+./gradlew assembleRelease    # Release 包 → EvidKeeper-v1.3.1.apk
 ```
 
 需要在 `local.properties` 中配置 Android SDK 路径。Release 包会在检测到根目录 `keystore.properties` 时自动签名，否则构建未签名包（Android Studio：Build → Generate Signed App Bundle / APK）。

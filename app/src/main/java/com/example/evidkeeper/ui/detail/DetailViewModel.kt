@@ -93,8 +93,12 @@ class DetailViewModel(
         }
         try {
             val children = storageManager.listChildren(dir)
+            // 事项根目录下的 meta.json 是内部元数据，不应作为文件显示
+            val atItemRoot = _pathStack.value.isEmpty()
             _currentDirs.value = children.filter { it.isDirectory }
-            _currentFiles.value = children.filter { !it.isDirectory }
+            _currentFiles.value = children.filter { child ->
+                !child.isDirectory && !(atItemRoot && child.name == META_FILE_NAME)
+            }
         } catch (e: Exception) {
             _toastMessage.value = "读取文件夹失败：${e.message ?: "未知错误"}"
             _currentDirs.value = emptyList()
@@ -268,5 +272,9 @@ class DetailViewModel(
             }
             onResult(list)
         }
+    }
+
+    companion object {
+        private const val META_FILE_NAME = "meta.json"
     }
 }
