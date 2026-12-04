@@ -157,19 +157,23 @@ fun ExportPdfScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val fileName = sel.file.name ?: ""
                                     Text(
-                                        sel.file.name ?: "",
+                                        fileName,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         fontSize = 14.sp,
                                     )
-                                    Text(
-                                        sel.path,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    // 根目录文件的路径与文件名相同，避免重复显示
+                                    if (sel.path.isNotEmpty() && sel.path != fileName) {
+                                        Text(
+                                            sel.path,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = { viewModel.moveUp(index) },
