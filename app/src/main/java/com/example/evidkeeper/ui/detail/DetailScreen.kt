@@ -26,10 +26,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.evidkeeper.ui.components.YearMonthPickerDialog
@@ -46,6 +49,7 @@ private val illegalChars = setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|')
 fun DetailScreen(
     viewModel: DetailViewModel,
     onBack: () -> Unit,
+    onOpenExport: () -> Unit,
 ) {
     val item by viewModel.item.collectAsState()
     val loading by viewModel.loading.collectAsState()
@@ -55,6 +59,16 @@ fun DetailScreen(
     val pathStack by viewModel.pathStack.collectAsState()
     val dirs by viewModel.currentDirs.collectAsState()
     val files by viewModel.currentFiles.collectAsState()
+
+    // 从导出页等其它页面返回时刷新当前目录，保证新生成的文件立即可见
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshChildren()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // 系统返回：子目录内优先返回上级，根目录交给导航退出
     BackHandler(enabled = pathStack.isNotEmpty()) {
@@ -124,6 +138,11 @@ fun DetailScreen(
                         }
 
                         Spacer(modifier = Modifier.weight(1f))
+
+                        // 导出合并 PDF
+                        IconButton(onClick = onOpenExport) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = "导出 PDF")
+                        }
 
                         // 星标（点击切换）
                         IconButton(onClick = { viewModel.toggleImportant() }) {

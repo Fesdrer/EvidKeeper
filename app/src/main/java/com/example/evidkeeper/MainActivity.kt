@@ -13,12 +13,15 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.evidkeeper.data.export.PdfMergeExporter
 import com.example.evidkeeper.data.settings.SettingsStore
 import com.example.evidkeeper.data.storage.StorageManager
 import com.example.evidkeeper.ui.create.CreateScreen
 import com.example.evidkeeper.ui.create.CreateViewModel
 import com.example.evidkeeper.ui.detail.DetailScreen
 import com.example.evidkeeper.ui.detail.DetailViewModel
+import com.example.evidkeeper.ui.detail.export.ExportPdfScreen
+import com.example.evidkeeper.ui.detail.export.ExportPdfViewModel
 import com.example.evidkeeper.ui.main.MainScreen
 import com.example.evidkeeper.ui.main.MainViewModel
 import com.example.evidkeeper.ui.settings.SettingsScreen
@@ -29,6 +32,7 @@ class MainActivity : ComponentActivity() {
 
     private val settingsStore by lazy { SettingsStore(this) }
     private val storageManager by lazy { StorageManager(this, settingsStore) }
+    private val pdfMergeExporter by lazy { PdfMergeExporter(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +40,7 @@ class MainActivity : ComponentActivity() {
 
         val sm = storageManager
         val ss = settingsStore
+        val exporter = pdfMergeExporter
 
         setContent {
             EvidKeeperTheme {
@@ -81,6 +86,30 @@ class MainActivity : ComponentActivity() {
                         }
                         val vm: DetailViewModel = viewModel(factory = detailFactory)
                         DetailScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenExport = { navController.navigate("export/$itemId") },
+                        )
+                    }
+
+                    // ── 导出合并 PDF 页 ──
+                    composable(
+                        "export/{itemId}",
+                        arguments = listOf(navArgument("itemId") { type = NavType.IntType }),
+                    ) { backStackEntry ->
+                        val itemId = backStackEntry.arguments?.getInt("itemId") ?: 0
+                        val exportFactory = remember(sm, exporter, itemId) {
+                            simpleFactory {
+                                ExportPdfViewModel(
+                                    storageManager = sm,
+                                    exporter = exporter,
+                                    cacheDir = applicationContext.cacheDir,
+                                    itemId = itemId,
+                                )
+                            }
+                        }
+                        val vm: ExportPdfViewModel = viewModel(factory = exportFactory)
+                        ExportPdfScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
                         )
