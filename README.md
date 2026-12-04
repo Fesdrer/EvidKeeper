@@ -10,6 +10,7 @@
 - **文件夹浏览**：事项内的子文件夹以卡片展示，可逐级进入、面包屑导航、返回上级
 - **文件夹管理**：新建文件夹、文件夹改名、删除文件夹（整个目录移入回收站）、把文件移动到指定文件夹
 - **文件预览**：网格展示，图片显示缩略图，PDF/TXT 显示类型图标，点击用系统查看器打开
+- **导出合并 PDF**：在事项内跨文件夹勾选图片/PDF（任意层级均可选），可调整先后顺序，一键无损合并为一个 PDF 并保存到事项文件夹
 - **AI 命名**：选文件后一键生成事项名称（基于智谱 GLM-4.6V 多模态模型，看图理解内容），提示词可在设置页自定义
 - **搜索**：按事项名称、文件名或顶层文件夹名实时过滤
 - **回收站**：删除的文件、文件夹和事项移入 `remove/` 目录，可手动恢复
@@ -25,6 +26,7 @@
 | 存储 | SAF（DocumentFile）+ EncryptedSharedPreferences |
 | 网络 | OkHttp |
 | 图片 | Coil |
+| PDF | PDFBox-Android |
 | 序列化 | kotlinx-serialization |
 | AI | 智谱 GLM-4.6V API |
 | 最低 SDK | Android 8.0（API 26） |
@@ -65,6 +67,7 @@
 - **新建文件夹**：底部 **新建文件夹** 按钮，可在当前目录下创建
 - **长按文件**：改名（保留扩展名）/ 移动到其他文件夹 / 删除（移入回收站）
 - **长按文件夹**：改名 / 删除（整个目录移入回收站）
+- **导出 PDF**：点击顶栏 PDF 图标 → 展开文件夹勾选图片/PDF → 「已选 N 项」调整顺序 → 导出；合并结果保存到事项根目录，原 PDF 页面保持无损（文字可搜索）
 - **改名**：点击顶部事项名称
 - **改时间**：点击时间，年月滚动选择器
 - **星标**：点击星标切换
@@ -109,6 +112,7 @@
 
 | 版本 | 主要变化 |
 |---|---|
+| v1.4 | 新增事项内跨文件夹勾选图片/PDF、调整顺序并合并导出为一个 PDF；原 PDF 页面无损合并，导出文件保存在事项根目录 |
 | v1.3.1 | 修复事项详情页把内部 `meta.json` 当作文件显示的问题 |
 | v1.3 | 支持事项内子文件夹：逐级浏览、面包屑、新建/改名/删除文件夹、移动文件到文件夹；修复删除含子目录的事项时回收站备份不完整的问题 |
 | v1.2 | 修复扫描异常时 loading 永久卡住的问题；优化各窗口打开/关闭的卡顿 |
@@ -118,8 +122,8 @@
 
 ```bash
 # 克隆项目后用 Android Studio 打开，或命令行：
-./gradlew assembleDebug      # 调试包 → EvidKeeper-v1.3.1-debug.apk
-./gradlew assembleRelease    # Release 包 → EvidKeeper-v1.3.1.apk
+./gradlew assembleDebug      # 调试包 → EvidKeeper-v1.4-debug.apk
+./gradlew assembleRelease    # Release 包 → EvidKeeper-v1.4.apk
 ```
 
 需要在 `local.properties` 中配置 Android SDK 路径。Release 包会在检测到根目录 `keystore.properties` 时自动签名，否则构建未签名包（Android Studio：Build → Generate Signed App Bundle / APK）。
