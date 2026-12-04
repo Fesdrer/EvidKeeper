@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -505,6 +506,36 @@ class StorageManager(
             newFile = newFile,
             needPromptDeleteSource = !deleted,
         )
+    }
+
+    /**
+     * 把应用内临时文件（如生成的 PDF）复制到指定目录。
+     * 目标重名 → 自动加 (1) 后缀；失败时删除半成品。
+     */
+    suspend fun saveLocalFileToFolder(
+        parent: DocumentFile,
+        localFile: File,
+        desiredName: String,
+        mimeType: String,
+    ): DocumentFile? = io {
+        val finalName = resolveNameCollision(parent, sanitizeName(desiredName))
+        val newFile = parent.createFile(mimeType, finalName) ?: return@io null
+
+        val ok = try {
+            context.contentResolver.openOutputStream(newFile.uri)?.use { output ->
+                localFile.inputStream().use { input -> input.copyTo(output) }
+            } != null
+        } catch (e: Exception) {
+            Log.e(TAG, "保存文件失败: $finalName", e)
+            false
+        }
+
+        if (!ok) {
+            newFile.delete()
+            return@io null
+        }
+        invalidate()
+        newFile
     }
 
     /**

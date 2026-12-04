@@ -80,6 +80,12 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // PDFBox 自带这些元数据文件，不排除会与其它依赖重复冲突
+            excludes += "/META-INF/DEPENDENCIES"
+            excludes += "/META-INF/LICENSE"
+            excludes += "/META-INF/LICENSE.txt"
+            excludes += "/META-INF/NOTICE"
+            excludes += "/META-INF/NOTICE.txt"
         }
     }
 }
@@ -114,6 +120,9 @@ dependencies {
 
     // DocumentFile（SAF 文件操作）
     implementation(libs.androidx.documentfile)
+
+    // PDFBox-Android（PDF 无损合并与图片转 PDF 页面）
+    implementation(libs.pdfbox.android)
 
     // Coil（图片缩略图加载）
     implementation(libs.coil.compose)
